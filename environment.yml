@@ -1,0 +1,12 @@
+# Conda environment for the ExLLSM pipeline.
+# Create:    conda env create -f environment.yml
+# Activate:  conda activate exllsm
+# Update after changes to this file:  conda env update -f environment.yml --prune
+name: exllsm
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - -r requirements.txt

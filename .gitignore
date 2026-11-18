@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Personal settings (folders, values) - every script has its own JSON file
+*.json
+
+# Data, models and results (keep the repository to code only)
+*.tif
+*.tiff
+*.czi
+*.npy
+*.npz
+*.joblib
+*.xlsx
+*.csv
+*.png
+*.mp4
+
+# Editors / Windows / Dropbox
+.vscode/settings.json
+Thumbs.db
+desktop.ini
+.dropbox
+.dropbox.attr

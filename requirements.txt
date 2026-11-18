@@ -1,0 +1,18 @@
+# Packages used by the pipeline scripts (installed by environment.yml)
+numpy
+scipy
+scikit-image
+# the trained bouton/neuron model was saved with this version - keep it the same
+scikit-learn==1.9.1
+pandas
+openpyxl
+tifffile
+imagecodecs
+joblib
+matplotlib
+statsmodels
+# reading CZI files (1_Stitch_MIP_Crop)
+pylibCZIrw
+aicspylibczi
+# mask review window (2_Soma_Segmentation/review_soma_masks.py)
+napari[all]
