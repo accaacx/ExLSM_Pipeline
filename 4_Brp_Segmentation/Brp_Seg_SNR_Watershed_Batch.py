@@ -30,6 +30,11 @@ and, outside PARAMS:
   N_CORES     number of CPU cores to use (results are identical for any value;
               each extra core needs roughly 2 GB more RAM for large stacks)
 
+Each image is processed in its own child process. If an image crashes Python
+(e.g. "Segmentation fault" from an old scikit-image) or fails with an error, the
+batch skips it, goes on with the next image, and adds it to
+Brp_Seg_SNR_problem_images.txt in OUTPUT_FOLDER so it can be redone elsewhere.
+
 Defaults (sigma 0.8, threshold 6, prominence 4) were chosen on 123 DL1_adPN
 calyx boutons so that the Brp puncta per bouton match the FlyEM counts
 (mean 43, median 42 vs FlyEM 42.7 / 47). sigma 1.2, threshold 4, prominence 1
@@ -39,6 +44,7 @@ import csv
 import fnmatch
 import gc
 import json
+import multiprocessing as mp
 import os
 import sys
 import time
@@ -161,7 +167,9 @@ def segment_file(image_path, output_path, sigma=0.8, bg_radius=20, threshold=6.0
     gc.collect()
     n = int(labels.max())
     print(f"[{time.strftime('%H:%M:%S')}] {n} puncta. Saving ...")
-    tifffile.imwrite(output_path, labels, bigtiff=True, compression="zlib")
+    tmp = output_path + ".part"                          # a crash while saving leaves no half-written result
+    tifffile.imwrite(tmp, labels, bigtiff=True, compression="zlib")
+    os.replace(tmp, output_path)
     print(f"Finished in {(time.time() - t) / 60:.1f} min")
     return n
 
@@ -169,6 +177,38 @@ def segment_file(image_path, output_path, sigma=0.8, bg_radius=20, threshold=6.0
 # ------------------------------------------------------------------------------
 # Batch
 # ------------------------------------------------------------------------------
+
+def _child(image_path, output_path, n_cores, params, q):
+    """Runs in a separate process, so a crash here cannot stop the batch."""
+    try:
+        n = segment_file(image_path, output_path, n_cores=n_cores, **params)
+        q.put(("OK", f"{n} puncta"))
+    except MemoryError:
+        q.put(("MemoryError", "Out of memory"))
+    except Exception as e:
+        q.put((type(e).__name__, str(e)))
+
+
+def run_isolated(image_path, output_path, n_cores, params):
+    """Segment one image in a child process. Returns (status, message)."""
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    p = ctx.Process(target=_child, args=(image_path, output_path, n_cores, params, q))
+    p.start()
+    p.join()
+    try:
+        return q.get(timeout=10)
+    except Exception:
+        pass
+    code = p.exitcode
+    if os.path.exists(output_path + ".part"):
+        os.remove(output_path + ".part")
+    if code == -11:
+        return "Crashed", "Segmentation fault (Python crashed inside a library)"
+    if code == -9:
+        return "Crashed", "Killed (most likely out of memory)"
+    return "Crashed", f"Child process ended with exit code {code}"
+
 
 def load_settings():
     path = Path(next((a for a in sys.argv[1:] if a.lower().endswith(".json")),
@@ -194,6 +234,7 @@ if __name__ == "__main__":
     input_folder, output_folder, params, overwrite, n_cores, pattern = load_settings()
     os.makedirs(output_folder, exist_ok=True)
     log_path = os.path.join(output_folder, "Brp_Seg_SNR_log.csv")
+    problem_path = os.path.join(output_folder, "Brp_Seg_SNR_problem_images.txt")
     files = sorted(f for f in os.listdir(input_folder)
                    if f.lower().endswith((".tif", ".tiff")) and fnmatch.fnmatch(f, pattern))
     if not files:
@@ -207,18 +248,14 @@ if __name__ == "__main__":
         if os.path.exists(output_path) and not overwrite:
             print("Already done - skipped (set OVERWRITE to true to redo)")
             continue
-        try:
-            n = segment_file(os.path.join(input_folder, filename), output_path, n_cores=n_cores, **params)
-            status, msg = "OK", f"{n} puncta"
+        status, msg = run_isolated(os.path.join(input_folder, filename), output_path, n_cores, params)
+        if status == "OK":
             ok += 1
-        except MemoryError:
-            status, msg = "MemoryError", "Out of memory"
+        else:
             failed += 1
-        except Exception as e:
-            status, msg = type(e).__name__, str(e)
-            failed += 1
-        if status != "OK":
-            print(f"[ERROR] {status}: {msg}")
+            print(f"[ERROR] {status}: {msg} - skipped, added to {problem_path}")
+            with open(problem_path, "a", encoding="utf-8") as f:
+                f.write(f"{filename}\t{status}: {msg}\t{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
         new = not os.path.exists(log_path)
         with open(log_path, "a", newline="") as f:
             w = csv.writer(f)
@@ -228,3 +265,5 @@ if __name__ == "__main__":
         gc.collect()
 
     print(f"\nFinished. Successful: {ok} | Failed: {failed} | Log: {log_path}")
+    if failed:
+        print(f"Problem images listed in: {problem_path}")

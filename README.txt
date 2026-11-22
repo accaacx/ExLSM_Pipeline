@@ -50,6 +50,9 @@ expansion_rates.csv in the Expansion_Rate folders for the current datasets).
 predict_bouton_neuron.py   -> <name>_6XGFP_neuron.tif, <name>_6XGFP_boutons.tif
                               (set file_pattern "*_6XGFP.tif" when the nc82 crops
                               are in the same folder)
+review_bouton_masks.py     review / correct neuron and bouton masks in napari, like the
+                           soma review (Good / Needs fix / Save, review_log.csv);
+                           saved edits also update the full-resolution masks
 train_bouton_neuron.py     retrain after correcting / adding manual masks
 The model (bouton_neuron_model.joblib) is stored with the data, not here.
 
