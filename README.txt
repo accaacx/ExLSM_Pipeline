@@ -1,4 +1,4 @@
-ExLLSM_Pipeline - DL1_adPN boutons and Brp, from light-sheet images to statistics
+ExLSM_Pipeline - DL1_adPN boutons and Brp, from light-sheet images to statistics
 ================================================================================
 
 Setup (once)
