@@ -24,6 +24,8 @@ Side panel (or keyboard):
 Editing: select the "neuron" or "boutons" layer on the left and use napari's
 Labels tools (paint, erase, fill, pick a new label number for a new bouton ...),
 then press Save. When saved, the script also
+  - removes bouton labels smaller than MIN_BOUTON_VOXELS (left-over scraps from
+    painting/erasing; real boutons are far bigger), and lists them in the panel,
   - rewrites the full-resolution masks (<name>_neuron.tif, <name>_boutons.tif)
     in the background, so quantify_brp.py uses your corrections
     (UPDATE_FULL_RESOLUTION), and
@@ -59,6 +61,10 @@ DEFAULTS = {
     "OUTLINE_WIDTH": 1,
     # after saving, rewrite <name>_neuron.tif / <name>_boutons.tif at full resolution
     "UPDATE_FULL_RESOLUTION": True,
+    # on Save, bouton labels with fewer voxels than this (on the reduced grid) are removed as scraps.
+    # 250 voxels ~ 200 um3 (expanded) at 0.229 um pixels and REDUCE_XY 4; the prediction itself never makes
+    # boutons below 500 voxels, so only hand-edit left-overs are affected. 0 = off.
+    "MIN_BOUTON_VOXELS": 250,
     # optional: folder for corrected bouton labels for retraining (null = off)
     "TRAINING_LABEL_DIR": None,
 }
@@ -110,6 +116,18 @@ def summary(boutons, neuron):
     keep = ids != 0
     return dict(n_boutons=int(keep.sum()), bouton_volumes_voxels=";".join(map(str, counts[keep])),
                 neuron_voxels=int((neuron > 0).sum()))
+
+
+def remove_small_labels(boutons, min_vox):
+    """Set labels smaller than min_vox voxels to 0. Returns (boutons, [(label, voxels), ...] removed)."""
+    if not min_vox:
+        return boutons, []
+    ids, counts = np.unique(boutons, return_counts=True)
+    small = [(int(i), int(c)) for i, c in zip(ids, counts) if i != 0 and c < min_vox]
+    if small:
+        boutons = boutons.copy()
+        boutons[np.isin(boutons, [i for i, _ in small])] = 0
+    return boutons, small
 
 
 def contrast(img):
@@ -273,7 +291,9 @@ def main():
         for p in (nn_p, nb_p):
             if not (BACKUP_DIR / p.name).exists():
                 shutil.copy2(p, BACKUP_DIR / p.name)
-        boutons = np.asarray(lb.data)
+        boutons, removed = remove_small_labels(np.asarray(lb.data), int(cfg.get("MIN_BOUTON_VOXELS") or 0))
+        if removed:
+            lb.data = boutons.astype(np.int32)          # show the cleaned mask
         boutons = boutons.astype(np.uint16 if boutons.max() < 65536 else np.uint32)
         neuron = (np.asarray(ln.data) > 0) | (boutons > 0)          # boutons are always part of the neuron
         tifffile.imwrite(str(nb_p), boutons, compression="zlib")
@@ -286,6 +306,10 @@ def main():
         log[name] = entry
         write_log(log)
         msg = f"Saved {name} (originals kept in {BACKUP_DIR.name})"
+        if removed:
+            msg += (f" — removed {len(removed)} tiny label(s) < {cfg['MIN_BOUTON_VOXELS']} voxels: "
+                    + ", ".join(f"#{i} ({c} vox)" for i, c in removed))
+            print("  " + msg)
         if cfg["UPDATE_FULL_RESOLUTION"]:
             fut = writer.submit(update_full_resolution, name, boutons.copy(), neuron.astype(np.uint8))
             fut.add_done_callback(lambda f: print("  " + (f.result() if not f.exception() else f"ERROR: {f.exception()}")))

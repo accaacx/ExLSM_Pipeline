@@ -72,6 +72,9 @@ DEFAULTS = {
     "HALO_ZYX": [8, 48, 48],
     "N_THREADS": 4,
     "SKIP_EXISTING": True,
+    # all_boutons.csv leaves out "boutons" that are smaller than this (um3, expanded) AND hold no Brp punctum:
+    # these are scraps in the bouton mask, not boutons (real DL1 boutons are > ~400 um3). 0 = keep everything.
+    "DROP_EMPTY_BOUTONS_BELOW_UM3_EXP": 200,
 }
 CONN = ndi.generate_binary_structure(3, 3)
 
@@ -349,10 +352,29 @@ def main():
         (bt if bt is not None else pd.DataFrame()).to_csv(out / f"{name}_boutons.csv", index=False)
         c = df.compartment.value_counts().to_dict() if not df.empty else {}
         print(f"  puncta: {c} | {time.time() - t:.0f} s", flush=True)
+    empty = []
     for kind in ("puncta", "boutons"):
-        parts = [pd.read_csv(p) for p in sorted(out.glob(f"*_{kind}.csv")) if p.stat().st_size > 1]
+        parts = []
+        for p in sorted(out.glob(f"*_{kind}.csv")):
+            if p.name.startswith("all_"):
+                continue
+            try:
+                parts.append(pd.read_csv(p))
+            except pd.errors.EmptyDataError:          # image without bouton / puncta results
+                if kind == "puncta":
+                    empty.append(p.name[:-len("_puncta.csv")])
         if parts:
-            pd.concat(parts, ignore_index=True).to_csv(out / f"all_{kind}.csv", index=False)
+            t = pd.concat(parts, ignore_index=True)
+            lim = cfg.get("DROP_EMPTY_BOUTONS_BELOW_UM3_EXP") or 0
+            if kind == "boutons" and lim and {"n_puncta", "bouton_volume_um3_exp"} <= set(t.columns):
+                bad = (t.n_puncta == 0) & (t.bouton_volume_um3_exp < lim)
+                if bad.any():
+                    print(f"\nall_boutons.csv: left out {int(bad.sum())} empty 'bouton(s)' < {lim} um3 (mask scraps): "
+                          + ", ".join(f"{k} ({v})" for k, v in t[bad].image.value_counts().items()))
+                t = t[~bad]
+            t.to_csv(out / f"all_{kind}.csv", index=False)
+    if empty:
+        print(f"\nNo results (empty bouton mask?) for {len(empty)} image(s): " + ", ".join(empty))
     print(f"\nTables: {out / 'all_puncta.csv'}, {out / 'all_boutons.csv'}")
 
 

@@ -24,6 +24,9 @@ Settings are read from Brp_Seg_SNR_Watershed_Batch.json next to this script
   prominence  how far a peak must rise above the dip to its neighbour to become
               its own punctum, in noise units (0 = never split)
   min_size    smallest punctum kept, in voxels
+  max_size    largest region kept, in voxels (0 = no limit). Bigger regions are not puncta
+              (e.g. the connected rings of nc82 around cell bodies at the edge of the
+              neuropil) and are left out; splitting them needs tens of GB of memory.
 and, outside PARAMS:
   FILE_PATTERN  which files in INPUT_FOLDER to segment, e.g. "*_nc82.tif" when the
               GFP crops are in the same folder
@@ -47,6 +50,7 @@ import json
 import multiprocessing as mp
 import os
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -65,7 +69,8 @@ DEFAULTS = {
         "bg_radius": 20,
         "threshold": 6.0,
         "prominence": 4.0,
-        "min_size": 50
+        "min_size": 50,
+        "max_size": 100000
     },
     "FILE_PATTERN": "*.tif",
     "OVERWRITE": False,
@@ -98,15 +103,21 @@ def snr_volume(img, sigma=0.8, bg_radius=20, slab=32, overlap=8, n_cores=1):
     With n_cores > 1, several slabs are processed at the same time."""
     Z = img.shape[0]
     out = np.zeros(img.shape, np.float32)
+    starts = list(range(0, Z, slab))
+    done = [0]
+    lock = threading.Lock()
 
     def one(z0):
         a, b = max(0, z0 - overlap), min(Z, z0 + slab + overlap)
         s = snr_slab(np.asarray(img[a:b]), sigma, bg_radius)
         n = min(slab, Z - z0)
         out[z0:z0 + n] = s[z0 - a:z0 - a + n]
+        with lock:
+            done[0] += 1
+            print(f"    [{time.strftime('%H:%M:%S')}] slab {done[0]}/{len(starts)} done", flush=True)
 
     with ThreadPoolExecutor(max(1, int(n_cores))) as ex:
-        list(ex.map(one, range(0, Z, slab)))
+        list(ex.map(one, starts))
     return out
 
 
@@ -121,36 +132,49 @@ def _split_one(snr_box, m, prominence, conn):
     return watershed(-v, seeds, mask=m), k
 
 
-def segment_puncta(snr, threshold=6.0, prominence=4.0, min_size=50, n_cores=1, batch=5000):
+def segment_puncta(snr, threshold=6.0, prominence=4.0, min_size=50, max_size=100000, n_cores=1, batch=5000):
     """Threshold, then split each region at its prominent peaks. Returns uint32 labels 1..N.
     Regions are split in parallel (n_cores); numbering is the same for any n_cores."""
     conn = ndi.generate_binary_structure(3, 3)
-    lab, n = ndi.label(snr > threshold, conn)
-    sizes = np.bincount(lab.ravel())
-    out = np.zeros(snr.shape, np.uint32)
-    objs = [(i, sl) for i, sl in enumerate(ndi.find_objects(lab), 1) if sl is not None and sizes[i] >= min_size]
+    lab = np.empty(snr.shape, np.int32)
+    n = ndi.label(snr > threshold, conn, output=lab)
+    sizes = np.zeros(n + 1, np.int64)                       # region sizes, counted in Z chunks:
+    for z0 in range(0, lab.shape[0], 16):                   # np.bincount on the whole stack makes a
+        sizes += np.bincount(lab[z0:z0 + 16].ravel(), minlength=n + 1)   # 64-bit copy (8 bytes/voxel)
+    too_big = int((sizes[1:] > max_size).sum()) if max_size and max_size > 0 else 0
+    if too_big:
+        print(f"    {too_big} region(s) bigger than max_size ({max_size} voxels) left out - not puncta")
+    objs = [(i, sl) for i, sl in enumerate(ndi.find_objects(lab), 1)
+            if sl is not None and sizes[i] >= min_size and not (max_size and max_size > 0 and sizes[i] > max_size)]
 
     def work(item):
         i, sl = item
         m = lab[sl] == i
         return sl, m, _split_one(snr[sl], m, prominence, conn)
 
+    print(f"    [{time.strftime('%H:%M:%S')}] {len(objs)} regions to check and split", flush=True)
     nxt = 1
     with ThreadPoolExecutor(max(1, int(n_cores))) as ex:
         for s0 in range(0, len(objs), batch):                 # in batches to limit memory
+            if s0:
+                print(f"    [{time.strftime('%H:%M:%S')}] {s0}/{len(objs)} regions done "
+                      f"({100 * s0 // len(objs)}%)", flush=True)
             for sl, m, (w, k) in ex.map(work, objs[s0:s0 + batch]):
-                sub = out[sl]
-                if w is None:
-                    sub[m] = nxt
-                    nxt += 1
+                sub = lab[sl]                                 # final labels are written into `lab` itself
+                if w is None:                                 # (as negative numbers, so they never mix with
+                    sub[m] = -nxt                             # the region numbers still to be processed);
+                    nxt += 1                                  # saves a whole extra stack of memory
                 else:
-                    sub[m] = (w[m] + (nxt - 1)).astype(np.uint32)
+                    sub[m] = -(w[m] + (nxt - 1)).astype(np.int32)
                     nxt += k
-    del lab
-    return out
+    for z0 in range(0, lab.shape[0], 16):                     # drop regions < min_size or > max_size, make labels positive
+        c = lab[z0:z0 + 16]
+        c[c > 0] = 0
+        np.negative(c, out=c)
+    return lab.view(np.uint32)
 
 
-def segment_file(image_path, output_path, sigma=0.8, bg_radius=20, threshold=6.0, prominence=4.0, min_size=50, n_cores=1):
+def segment_file(image_path, output_path, sigma=0.8, bg_radius=20, threshold=6.0, prominence=4.0, min_size=50, max_size=100000, n_cores=1):
     t = time.time()
     print(f"[{time.strftime('%H:%M:%S')}] Loading image ...")
     try:
@@ -162,7 +186,7 @@ def segment_file(image_path, output_path, sigma=0.8, bg_radius=20, threshold=6.0
     del img
     gc.collect()
     print(f"[{time.strftime('%H:%M:%S')}] Finding and splitting puncta ...")
-    labels = segment_puncta(snr, threshold, prominence, min_size, n_cores=n_cores)
+    labels = segment_puncta(snr, threshold, prominence, min_size, max_size, n_cores=n_cores)
     del snr
     gc.collect()
     n = int(labels.max())

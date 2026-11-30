@@ -70,11 +70,22 @@ quantify_brp.py   every punctum: bouton / neurite / neuropil, volume, intensity
 brp_stats.py      fly = unit: superplots, fly-level tests, mixed models
                   (fly and bouton as random effects), percentile comparison
                   -> stats_results.xlsx + figures
+trunk_boutons.py  calyx only: finds the DL1 axon trunk passing through each crop and flags the
+                  boutons on it (swellings of the passing axon, not calyx boutons)
+                  -> trunk_boutons.csv + Trunk_review/<name>_trunk.png (check these pictures)
+                  Hand-drawn masks ("<name>_6XGFP - Labels.tif") have no neuron mask: the neuron is
+                  then taken from the 4x-reduced GFP stack (CACHE_DIR, made from RAW_DIR if missing).
+thesis_tables.py  the tables the thesis figures are drawn from:
+                  thesis_boutons.csv / thesis_puncta.csv = all_boutons / bouton puncta + columns
+                  on_trunk, trunk_checked, mask_scrap, brp_measures_excluded, group and
+                  pre-expansion volumes (volume / expansion_rate^3). Exclusions are columns, not
+                  deleted rows (see the script header for the rules used in the figures).
+Order: quantify_brp.py -> trunk_boutons.py -> thesis_tables.py -> brp_stats.py / figures
 
 Notes
 -----
-- Sizes are kept in expanded units; give quantify_brp an EXPANSION_TABLE to add
-  original-scale columns, and prefer expansion rate as a covariate in brp_stats.
+- quantify_brp keeps sizes in expanded units (give it an EXPANSION_TABLE to add
+  original-scale columns); thesis_tables adds pre-expansion volumes and density.
 - Brp punctum size is close to the optical resolution: prefer counts,
   intensities and within-image ratios for group comparisons.
 - Many measures are tested: choose the main ones in advance.

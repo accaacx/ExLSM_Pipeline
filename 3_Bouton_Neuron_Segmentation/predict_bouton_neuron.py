@@ -16,6 +16,7 @@ Output for each <name>.tif, in output_folder:
 plus bouton_neuron_volumes.xlsx: neuron volume and the volume of every bouton.
 
 Stacks that already have results are skipped (delete the results to redo them).
+Stacks with hand-drawn labels in output_folder ("<name> - Labels.tif") are skipped too.
 """
 import gc
 import sys
@@ -105,6 +106,9 @@ def main():
             continue
         if n_p.exists() and b_p.exists():
             print(f"[{i}/{len(imgs)}] {img.name}: already done")
+            continue
+        if (out / f"{img.stem}{core.LABEL_SUFFIX}.tif").exists():
+            print(f"[{i}/{len(imgs)}] {img.name}: skipped (hand-drawn labels exist in the output folder)")
             continue
         t = time.time()
         print(f"[{i}/{len(imgs)}] {img.name} ({reg})", flush=True)

@@ -155,7 +155,7 @@ def analyse(d, col, scale, cfg, level):
     return res, fly, d, qrows
 
 
-def figure(d, fly, qrows, col, scale, cfg, title, path):
+def figure(d, fly, qrows, col, scale, cfg, title, path, level=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -168,8 +168,14 @@ def figure(d, fly, qrows, col, scale, cfg, title, path):
         for fi, s in enumerate(flies):
             v = d[d["sample"] == s][col].values
             xs = gi + (fi - (len(flies) - 1) / 2) * 0.6 / max(len(flies), 1)
-            ax[0].scatter(xs + rng.uniform(-0.02, 0.02, len(v)), v, s=3, alpha=0.25, color=cmap(fi % 20), lw=0)
-            ax[0].scatter(xs, np.median(v), s=60, color=cmap(fi % 20), edgecolor="k", zorder=3)
+            if level == "bouton":                             # bouton-as-unit plots: bigger, darker dots,
+                spread = 0.3 * 0.6 / max(len(flies), 1)       # spread sideways so they don't hide each other
+                ax[0].scatter(xs + rng.uniform(-spread, spread, len(v)), v, s=30, alpha=0.55,
+                              color=cmap(fi % 20), edgecolor="0.25", lw=0.4)
+                ax[0].scatter(xs, np.median(v), s=90, color=cmap(fi % 20), edgecolor="k", lw=1.0, zorder=3)
+            else:                                             # Brp-as-unit plots: original small, faint dots
+                ax[0].scatter(xs + rng.uniform(-0.02, 0.02, len(v)), v, s=3, alpha=0.25, color=cmap(fi % 20), lw=0)
+                ax[0].scatter(xs, np.median(v), s=60, color=cmap(fi % 20), edgecolor="k", zorder=3)
         m = fly[fly.group == grp]["median"]
         ctr = np.exp(np.log(m).mean()) if scale == "log" else m.mean()
         ax[0].hlines(ctr, gi - 0.35, gi + 0.35, color="k", lw=2.5, zorder=4)
@@ -218,7 +224,7 @@ def main():
                 results.append(res)
                 flies.append(fly.assign(level=level, measure=col, region=rt))
                 quant += [{"region": rt, **r} for r in q]
-                figure(dd, fly, q, col, scale, cfg, f"{rt} - {level}: {col}", out / f"{rt}_{level}_{col}.png")
+                figure(dd, fly, q, col, scale, cfg, f"{rt} - {level}: {col}", out / f"{rt}_{level}_{col}.png", level=level)
                 print(f"{rt:3s} {level:8s} {col:28s} flies {res['n_flies']:9s} fly-level p={res.get('fly_level_t_p', np.nan):.3f} "
                       f"mixed: {res.get('mixed_model_effect', '')} p={res.get('mixed_model_p', np.nan):.3f}")
     with pd.ExcelWriter(out / "stats_results.xlsx") as w:
