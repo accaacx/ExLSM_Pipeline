@@ -43,9 +43,16 @@ Measures per punctum (one row each in <name>_puncta.csv):
   cut_by_block_edge       True if the punctum is larger than the block overlap (rare; measured partly)
 The image is processed in blocks (with an overlap so no punctum is cut), so memory use
 stays small whatever the size of the crop. Only blocks that contain the neuron are read.
+Bouton volumes are counted in each block's own area (without the overlap), so every voxel
+is counted once.
 
 Also written: <name>_boutons.csv (one row per bouton) and, for all images together,
-all_puncta.csv, all_boutons.csv - the input for brp_stats.py.
+all_puncta.csv, all_boutons.csv - the input for brp_stats.py. The two combined tables are
+built only from the <name>_puncta.csv / <name>_boutons.csv files of the images in BRP_RAW_DIR;
+other csv files in OUTPUT_DIR (e.g. thesis_*.csv) are ignored.
+SKIP_EXISTING: an image is skipped when its results exist and are newer than its four input
+images (Brp image, Brp mask, neuron mask, bouton mask); if any of these changed, it is measured
+again. A changed EXPANSION_TABLE is not detected: re-run with SKIP_EXISTING false after editing it.
 
 Settings: quantify_brp.json next to this script (created on the first run).
 """
@@ -227,11 +234,12 @@ def analyse_block(raw, lab, neuron, boutons, core, vox, margin_vox, subpeak_nois
 
 
 def bouton_table(boutons_stack, vox, blocks, n_threads):
-    """Volume of every bouton (counted over the same blocks)."""
+    """Volume of every bouton, counted over the same blocks but only in each block's own area
+    (core, without the overlapping halo), so that every voxel is counted exactly once."""
     counts = {}
 
     def one(b):
-        (z0, z1, y0, y1, x0, x1), _ = b
+        _, (z0, z1, y0, y1, x0, x1) = b
         a = boutons_stack.read(z0, z1, y0, y1, x0, x1)
         return np.bincount(a.ravel())
 
@@ -383,8 +391,16 @@ def main():
     names = sorted(p.name[:-len(suf)] for p in Path(cfg["BRP_RAW_DIR"]).glob("*" + suf))
     print(f"{len(names)} Brp image(s)")
     for i, name in enumerate(names, 1):
-        if cfg["SKIP_EXISTING"] and (out / f"{name}_puncta.csv").exists():
-            continue
+        res = out / f"{name}_puncta.csv"
+        if cfg["SKIP_EXISTING"] and res.exists():
+            inputs = [find(cfg["BRP_RAW_DIR"], name, cfg["BRP_RAW_SUFFIX"]),
+                      find(cfg["BRP_MASK_DIR"], name, cfg["BRP_MASK_SUFFIX"]),
+                      find(cfg["NEURON_DIR"], name, cfg["NEURON_SUFFIX"]),
+                      find(cfg["NEURON_DIR"], name, cfg["BOUTON_SUFFIX"])]
+            newer = [p.name for p in inputs if p is not None and p.stat().st_mtime > res.stat().st_mtime]
+            if not newer:
+                continue
+            print(f"[{i}/{len(names)}] {name}: input changed since last results ({', '.join(newer)}) - measuring again")
         print(f"[{i}/{len(names)}] {name}", flush=True)
         t = time.time()
         sample, region = sample_of(name)
@@ -402,8 +418,9 @@ def main():
     empty = []
     for kind in ("puncta", "boutons"):
         parts = []
-        for p in sorted(out.glob(f"*_{kind}.csv")):
-            if p.name.startswith("all_"):
+        for name in names:                             # only this experiment's per-image results
+            p = out / f"{name}_{kind}.csv"
+            if not p.exists():
                 continue
             try:
                 parts.append(pd.read_csv(p))
